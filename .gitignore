@@ -31,4 +31,9 @@ dist-ssr
 .env.*
 !.env.example
 
-public/ref_roomwear.jpg
+# Private reference images, source drawings and exported character parts
+/art/
+/public/*
+!/public/app/
+/src/roomwear/atlas.png
+/src/roomwear/atlas.json

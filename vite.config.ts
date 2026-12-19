@@ -1,6 +1,8 @@
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
+  // Only this subtree is public. Vite copies publicDir even for Git-ignored files.
+  publicDir: "public/app",
   staged: {
     "*": "vp check --fix",
   },

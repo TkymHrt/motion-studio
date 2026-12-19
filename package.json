@@ -5,11 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
+    "art": "vpx ./scripts/roomwear.ts",
     "build": "tsc && vp build",
     "preview": "vp preview",
     "prepare": "vp config"
   },
+  "dependencies": {
+    "lucide": "^1.94.0"
+  },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "sharp": "^0.35.6",
     "typescript": "~7.0.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
