@@ -41,6 +41,16 @@ vp run build
 
 原画と生成物がない環境では、実画像を使う正面合成の比較テストのみスキップします。画像を生成した環境では、このテストも実行します。
 
+[CI](.github/workflows/ci.yml) は `master`・`main` への push、Pull Request、手動実行で動きます。GitHub Actions の依存先を検証してから、`vp install --frozen-lockfile` と上記の3コマンドを実行します。
+
+ワークフローを追加したり `uses:` を変更したりした場合は、認証済みの GitHub CLI で次のコマンドを実行し、[actions.lock](.github/workflows/actions.lock) の差分も一緒にコミットしてください。
+
+```sh
+gh extension install github/gh-actions-lock  # 初回のみ
+gh actions-lock
+gh actions-lock --verify
+```
+
 ## 公開時の注意
 
 `art/`、`public/app/` 以外の `public/` 配下、`src/roomwear/atlas.png` と `src/roomwear/atlas.json` は Git の追跡対象外です。静的ファイルとしてビルド先にコピーされるのは `public/app/` の中身だけです。
