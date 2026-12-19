@@ -6,11 +6,13 @@ import {
   Pause,
   Play,
   Repeat2,
+  Speech,
   Square,
   Upload,
   Waves,
 } from "lucide";
 import { VoiceInput } from "../audio/input.ts";
+import { defaultEndpoint, speechUrl, type SpeechRequest } from "../audio/tts.ts";
 import demo from "../audio/vowels.wav?url";
 import type { Animator } from "../engine/motion.ts";
 import { $, button, icon, keys, pressed, toggle } from "./layout.ts";
@@ -19,8 +21,10 @@ const sources = {
   demo: [Waves, "デモ"],
   file: [FileMusic, "ファイル"],
   mic: [Mic, "マイク"],
+  tts: [Speech, "TTS"],
 } as const;
 type Source = keyof typeof sources;
+const endpointKey = "motion-studio.tts.endpoint";
 
 function slider(id: string, label: string, value: number, max = 100) {
   return `<div class="control"><label for="${id}">${label}</label><output for="${id}"></output>
@@ -48,8 +52,19 @@ export function voicePanel(animator: Animator, resume: () => void) {
         <div id="demo-title">${icon(Waves, 17)}あ・い・う・え・お<span>母音デモ</span></div>
         <input type="file" id="audio-file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac" hidden aria-label="音声ファイル"/>
         <button id="pick-file" title="音声ファイルを選択">${icon(Upload, 16)}<span id="file-name"></span></button>
-        <div class="timeline"><span id="elapsed"></span><input id="seek" type="range" aria-label="音声の再生位置" step="0.01" value="0" min="0"/><span id="duration"></span></div>
-        <div class="transport-actions">
+        <div id="tts-controls" hidden>
+          <div class="tts-endpoint">
+            <label for="tts-endpoint">接続先 URL</label>
+            <button id="tts-default" type="button">初期値に戻す</button>
+            <input id="tts-endpoint" type="url" spellcheck="false" required autocomplete="off" aria-describedby="tts-hint"/>
+          </div>
+          <p id="tts-hint"></p>
+          <label>読み上げる文章<textarea id="tts-text" rows="4" placeholder="こんにちは。今日はいい天気ですね。"></textarea></label>
+          <label>話し方（任意）<textarea id="tts-instructions" rows="2" placeholder="ゆっくりと、静かなささやき声で。"></textarea></label>
+          <button id="tts-generate" class="voice-primary"></button>
+        </div>
+        <div class="timeline" id="voice-timeline"><span id="elapsed"></span><input id="seek" type="range" aria-label="音声の再生位置" step="0.01" value="0" min="0"/><span id="duration"></span></div>
+        <div class="transport-actions" id="voice-actions">
           <button id="voice-play" class="voice-primary"></button>
           ${button("voice-stop", "音声を停止", icon(Square, 15))}
           ${button("voice-loop", "音声のループ再生", icon(Repeat2, 17))}
@@ -76,10 +91,22 @@ export function voicePanel(animator: Animator, resume: () => void) {
   let source: Source = "demo";
   let fileUrl = "",
     held = false;
-  const repeat = { demo: true, file: false, mic: false };
+  const repeat = { demo: true, file: false, mic: false, tts: false };
   const input = new VoiceInput(sync);
   const { player } = input;
   const file = $<HTMLInputElement>("audio-file");
+  const endpoint = $<HTMLInputElement>("tts-endpoint");
+  const restore = $<HTMLButtonElement>("tts-default");
+  endpoint.value = defaultEndpoint;
+  try {
+    const saved = localStorage.getItem(endpointKey);
+    if (saved && speechUrl(saved)) endpoint.value = saved;
+  } catch {
+    // Storage can be disabled by the browser.
+  }
+  const text = $<HTMLTextAreaElement>("tts-text");
+  const instructions = $<HTMLTextAreaElement>("tts-instructions");
+  const generate = $<HTMLButtonElement>("tts-generate");
   const seek = $<HTMLInputElement>("seek");
   const play = $<HTMLButtonElement>("voice-play");
   const cut = $("voice-cut");
@@ -93,6 +120,35 @@ export function voicePanel(animator: Animator, resume: () => void) {
   const intensity = $<HTMLInputElement>("gesture-gain");
   player.preload = "metadata";
 
+  function updateEndpoint() {
+    const url = speechUrl(endpoint.value);
+    endpoint.setAttribute("aria-invalid", String(!url));
+    $("tts-hint").textContent = !url
+      ? "認証情報・クエリ・フラグメントを含まない HTTP または HTTPS の URL を入力してください。"
+      : url.startsWith("/")
+        ? "文章と話し方をローカルの TTS サーバーに送信します。"
+        : "文章と話し方を指定先に直接送信します。別のオリジンでは CORS の許可が必要です。";
+    restore.disabled = input.generating || endpoint.value === defaultEndpoint;
+    generate.disabled =
+      !input.generating && (input.state === "starting" || !text.value.trim() || !url);
+  }
+  endpoint.oninput = updateEndpoint;
+  function saveEndpoint() {
+    if (!speechUrl(endpoint.value)) return;
+    try {
+      localStorage.setItem(endpointKey, endpoint.value.trim());
+    } catch {
+      // Keep the current selection for this session.
+    }
+  }
+  endpoint.onchange = saveEndpoint;
+  function restoreEndpoint() {
+    endpoint.value = defaultEndpoint;
+    updateEndpoint();
+    saveEndpoint();
+  }
+  restore.onclick = restoreEndpoint;
+
   function timeline() {
     const position = player.currentTime;
     elapsed.textContent = time(position);
@@ -100,24 +156,24 @@ export function voicePanel(animator: Animator, resume: () => void) {
     seek.style.setProperty("--value", `${(seek.valueAsNumber / Number(seek.max)) * 100}%`);
   }
   function sync() {
-    const { state } = input;
+    const { state, generating } = input;
     const live = state === "playing",
       starting = state === "starting";
     const isMic = source === "mic";
+    const isTts = source === "tts";
     cut.hidden = !live && !starting;
     cut.classList.toggle("recording", isMic);
-    cut.querySelector("span")!.textContent = isMic ? "マイク停止" : "音声停止";
-    status.textContent = starting
-      ? isMic
-        ? "許可待ち"
-        : "準備中"
-      : live
-        ? isMic
-          ? "マイク ON"
-          : "再生中"
-        : state === "paused"
-          ? "一時停止"
-          : "待機中";
+    cut.querySelector("span")!.textContent = isMic
+      ? "マイク停止"
+      : generating
+        ? "キャンセル"
+        : "音声停止";
+    status.textContent = {
+      idle: "待機中",
+      starting: generating ? "生成中" : isMic ? "許可待ち" : "準備中",
+      playing: isMic ? "マイク ON" : "再生中",
+      paused: "一時停止",
+    }[state];
     status.classList.toggle("live", live);
     error.hidden = !input.error;
     error.textContent = input.error;
@@ -131,6 +187,14 @@ export function voicePanel(animator: Animator, resume: () => void) {
     mic.classList.toggle("recording", live);
     $("demo-title").hidden = source !== "demo";
     $("pick-file").hidden = source !== "file";
+    $("tts-controls").hidden = !isTts;
+    $("voice-timeline").hidden = $("voice-actions").hidden =
+      isTts && (!input.speechUrl || generating);
+    endpoint.readOnly = text.readOnly = instructions.readOnly = generating;
+    updateEndpoint();
+    generate.innerHTML = generating
+      ? icon(Square, 15) + "生成をキャンセル"
+      : icon(Speech, 17) + "生成して再生";
     $("file-name").textContent = file.files?.[0]?.name ?? "音声ファイルを選択";
     play.disabled = starting || (source === "file" && !fileUrl);
     play.innerHTML = live
@@ -153,7 +217,7 @@ export function voicePanel(animator: Animator, resume: () => void) {
     source = key;
     for (const name of keys(sources)) pressed(`source-${name}`, name === key);
     player.loop = repeat[key];
-    const url = key === "demo" ? demo : key === "file" ? fileUrl : "";
+    const url = { demo, file: fileUrl, tts: input.speechUrl, mic: "" }[key];
     if (url) player.src = url;
     else {
       player.removeAttribute("src");
@@ -173,11 +237,18 @@ export function voicePanel(animator: Animator, resume: () => void) {
     fileUrl = URL.createObjectURL(next);
     select("file");
   };
-  function start() {
+  function start(request?: SpeechRequest) {
     held = false;
     resume();
-    void input.start(source === "mic");
+    void input.start(request ?? (source === "mic" ? "mic" : "player"));
   }
+  text.oninput = updateEndpoint;
+  generate.onclick = () => {
+    const cancel = input.generating;
+    stop();
+    if (!cancel)
+      start({ input: text.value, instructions: instructions.value, endpoint: endpoint.value });
+  };
   play.onclick = () => (input.state === "playing" ? input.pause() : start());
   mic.onclick = () => (input.state === "idle" ? start() : stop());
   cut.onclick = $("voice-stop").onclick = stop;
@@ -227,7 +298,7 @@ export function voicePanel(animator: Animator, resume: () => void) {
         input.pause();
       } else if (held) {
         held = false;
-        void input.start(false);
+        void input.start("player");
       }
     },
     refresh() {
@@ -239,8 +310,11 @@ export function voicePanel(animator: Animator, resume: () => void) {
     reset() {
       if (fileUrl) URL.revokeObjectURL(fileUrl);
       fileUrl = file.value = "";
+      input.clearSpeech();
+      restoreEndpoint();
+      text.value = instructions.value = "";
       repeat.demo = true;
-      repeat.file = false;
+      repeat.file = repeat.tts = false;
       linked.checked = true;
       for (const range of sliders) range.value = range.defaultValue;
       select("demo");

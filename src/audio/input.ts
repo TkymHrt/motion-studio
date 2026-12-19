@@ -1,4 +1,5 @@
 import { SpeechAnalysis } from "./analysis.ts";
+import { SpeechError, synthesize, type SpeechRequest } from "./tts.ts";
 
 class VoiceGraph {
   readonly context = new AudioContext({ latencyHint: "interactive" });
@@ -46,6 +47,8 @@ export class VoiceInput {
   gainDb = 0;
   private audio?: VoiceGraph;
   private microphone?: MediaStreamAudioSourceNode;
+  private generation?: AbortController;
+  speechUrl = "";
   private readonly analysis = new SpeechAnalysis();
   private session = 0;
   private notify: () => void;
@@ -55,17 +58,26 @@ export class VoiceInput {
   constructor(notify: () => void) {
     this.notify = notify;
     this.player.onended = () => this.stop();
-    this.player.onerror = () => this.stop("音声を読み込めません。別のファイルを選んでください。");
+    this.player.onerror = () => this.stop("音声を読み込めません。音声形式を確認してください。");
     this.player.onloadedmetadata = notify;
   }
 
-  async start(mic: boolean, devices: Pick<MediaDevices, "getUserMedia"> = navigator.mediaDevices) {
+  get generating() {
+    return !!this.generation;
+  }
+
+  async start(
+    source: "mic" | "player" | SpeechRequest,
+    devices: Pick<MediaDevices, "getUserMedia"> = navigator.mediaDevices,
+  ) {
     if (this.state === "starting" || this.state === "playing") return;
+    const mic = source === "mic";
     if (mic && !devices?.getUserMedia) {
       this.stop("マイクには HTTPS または localhost が必要です。");
       return;
     }
     const id = ++this.session;
+    if (typeof source === "object") this.generation = new AbortController();
     this.state = "starting";
     this.error = "";
     this.notify();
@@ -87,6 +99,17 @@ export class VoiceInput {
         }
         for (const track of stream.getAudioTracks())
           track.onended = () => this.stop("マイクが切断されました。");
+      } else if (typeof source === "object") {
+        const [clip] = await Promise.all([
+          synthesize(source, this.generation!.signal),
+          audio.context.resume(),
+        ]);
+        if (id !== this.session) return;
+        this.generation = undefined;
+        this.clearSpeech();
+        this.player.src = this.speechUrl = URL.createObjectURL(clip);
+        await this.player.play();
+        if (id !== this.session) return;
       } else {
         // Start both inside the user gesture, including on mobile Safari.
         await Promise.all([audio.context.resume(), this.player.play()]);
@@ -98,7 +121,16 @@ export class VoiceInput {
       this.notify();
     } catch (error) {
       if (id !== this.session) return;
-      if (!mic) this.stop("再生できません。音声形式を確認してください。");
+      if (error instanceof SpeechError) this.stop(error.message);
+      else if (this.generation)
+        this.stop("TTS の音声を受信できません。接続先とサーバーの CORS 設定を確認してください。");
+      else if (
+        typeof source === "object" &&
+        error instanceof DOMException &&
+        error.name === "NotAllowedError"
+      )
+        this.stop("音声を生成しました。「再生」を押してください。");
+      else if (!mic) this.stop("再生できません。音声形式を確認してください。");
       else if (error instanceof DOMException && error.name === "NotAllowedError")
         this.stop("マイクの使用を許可してから、もう一度お試しください。");
       else this.stop("マイクを開始できません。接続と使用状況を確認してください。");
@@ -130,6 +162,8 @@ export class VoiceInput {
 
   stop(message = "") {
     this.session++;
+    this.generation?.abort();
+    this.generation = undefined;
     if (this.microphone) {
       const stream = this.microphone.mediaStream;
       for (const track of stream.getAudioTracks()) track.onended = null;
@@ -145,8 +179,14 @@ export class VoiceInput {
     this.notify();
   }
 
+  clearSpeech() {
+    if (this.speechUrl) URL.revokeObjectURL(this.speechUrl);
+    this.speechUrl = "";
+  }
+
   dispose() {
     this.stop();
+    this.clearSpeech();
     void this.audio?.context.close();
   }
 }

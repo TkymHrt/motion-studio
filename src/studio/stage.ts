@@ -171,6 +171,7 @@ export function stage(
   window.addEventListener("keydown", (event) => {
     if (
       event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
